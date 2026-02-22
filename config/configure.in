@@ -292,7 +292,7 @@ if [ test "$MINIMUM" = "all" ]; then
   ICONV=no
 fi
 
-#AC_ARG_ENABLE(soulseek,      [  --disable-soulseek      disable support for SoulSeek], [SOULSEEK="$enableval"])
+AC_ARG_ENABLE(soulseek,      [  --disable-soulseek      disable support for SoulSeek], [SOULSEEK="$enableval"])
 #AC_ARG_ENABLE(opennap,       [  --disable-opennap       disable support for Open Napster], [OPEN_NAPSTER="$enableval"])
 AC_ARG_ENABLE(directconnect,
   AS_HELP_STRING([--disable-directconnect], [disable support for Direct Connect]),
@@ -1409,9 +1409,9 @@ fi
 
 printf " - Soulseek          "
 if test "$SOULSEEK" = "yes"; then
-  echo "enabled          - currently not usable"
+  echo "enabled (warning: this network module is unmaintained)"
 else
-  echo "        disabled - currently not usable"
+  echo "        disabled - unmaintained"
 fi
 
 printf " - OpenFT            "

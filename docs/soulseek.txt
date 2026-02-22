@@ -1,0 +1,373 @@
+Index:
+
+0. Run
+
+1. protocold doc
+
+2. Understand src/network/soulseek code basics
+
+3. TODO's and known problems
+
+
+===
+
+0. Run
+   e.g. below has been tested, use ./configure --help for all options:
+
+   ./configure --build x86_64-linux-gnu --host x86_64-linux-gnu --enable-multinet --enable-donkey --enable-bittorrent --enable-filetp --enable-soulseek --disable-magic
+   make                                          # Or make mlnet.static.
+   ./mlnet -verbosity "" -stdout -stderr 2>&1    # Let mlnet create config file
+   C-c                                           # Then stop it to edit it:
+   # 1. Fill in login and password with a pair not already used;
+   #  there is no feedback: server either connects or connection is rejected and
+   #  when rejected it means either that is an existing pair, or that the pair
+   #  is new but the server prefer to leave you try many times until registering
+   #  it; so best is to choose smth difficult to exist already, plus leave the
+   #  client trying overnight; if not yet after that, repeat with other pair.
+   # 2. Change slsk port to avoid fw if needed.
+   vim ~/.mldonkey/soulseek.ini
+   ./mlnet -verbosity "all" -stdout -stderr 2>&1 # -verbosity "" to use (and
+                                                 # restore in config) default
+ 
+   ...then use your favorite ui to enable soulseek network, e.g.
+   socat STDIN tcp4:127.0.0.1:4000 # or firefox http://127.0.0.1:4080
+    networks   # show networks, e.g. 7 is soulseek
+    enable 7
+    vma        # show all servers, e.g. 14 is soulseek one
+    x 14       # disconnect
+    c 14       # connect
+    vm         # show connected servers. ...log should also say: [SLSK] Login successful. Server="slsknet" (server.slsknet.org:2242), banner=""
+    s -network Soulseek "tonight"
+    vs
+    vr         # e.g. 1 is a soulseek result
+    d 1
+    vd         # e.g. new soulseek dl has number 2
+    vd 2
+    pause 2
+    resume 2
+    cancel 2
+    confirm yes
+    uploaders  # empty unless current upload
+    vc all     # e.g. 3 is a soulseek peer
+    vc 3
+    afr 3      # add as friend
+    vfr        # list all clients that are friends
+    gfr 3      # get friend files
+    files 3    # show friend files
+    friend_remove 3
+    mem_stats
+    upstats
+    voo SLSK-status_on_slsk_net   # 0 chat offline, 1 chat away, 2 chat online
+    set SLSK-status_on_slsk_net 1
+    ...
+
+
+1. Protocol doc
+   see ./soulseek_protocol.html
+   (unmantained, but lists up to date online resources at the top)
+
+
+2. Understand src/network/soulseek code basics:
+   below presents some relevant vars, funcs etc from each file as an overview:
+
+   slskTypes.ml
+     "server", "user", "client", "room", "file" vars
+       - basic type records for soulseek.
+         They specialise similar records defined abstract in
+         CommonTypes module (src/daemon/common/commonTypes.ml)
+         and defined as implementation in other Common* modules
+         (other src/daemon/common/common*.ml files)
+       - e.g. type client = {
+                client_client : client CommonClient.client_impl; <-- First field is a common client record,
+                                                                     to link SlskTypes's client
+                                                                     to generic CommonClient's client_impl
+                client_name : string;                            <-- Second field of an slsk client is the peer name
+                ...
+              }
+         ...related getters/setters are in SlskGlobal, while for the
+            linked <type>_impl they are in the Common<Type> mods, etc
+       - some fields assign fifo, intmap, queue... abstract types; those are
+         provided by mldonkey under src/utils/lib/*.ml; same for unix32, md4...
+
+   slskOptions.ml
+     "slsk_port", "login", "password", ... vars
+       - uses Options module (src/utils/lib/options.ml) to define config options
+         that go to ~/.mldonkey/soulseek.ini config file.
+       - Options defines a custom operator !! to get the value, e.g. !!slsk_port
+
+   slskGlobals.ml 
+     "network" var, "new_{server,user,result,room,file}" funcs
+       - initialize and store slsk network record defining name
+         and feats (has servers, has search, has upload...),
+         later in slskMain.ml is fully setup for the core.
+       - new_* are the expected initializators for the SlskTypes records;
+         expected getters/setters are also around
+     "server_ops", "client_ops", "user_ops", "room_ops", "file_ops", ... vars
+       - represent records with common operations so mldonkey core can
+         interface soulseek homogeneously to other networks;
+         see slskInteractive.ml later where the ops receive their implementation
+     "clients_by_name", "users_by_name", "results_by_file", "result_sources", "files_by_key", "servers_by_addr", "rooms_by_name" vars
+       - Hashtbl.t initialisation, they will store our runtime records in memory
+         indexed by a key and with in-place modification
+     "clients_async_tasking" var, "add_async_task", "remove_async_task", "consume_async_task", "async_tasks_handler"... funcs
+       - an index and some functions for async tasks we may need
+         (e.g. async resolve peer name to ip:port); they use a timer,
+         (see src/utils/net/basicSocket.ml) setup later in slskMain.ml.
+         No threads in mldonkey, see docs/developers/Developers.txt
+     "local_mem_stats", "count_*" funcs
+       - local_mem_stats implements the func called by telnet mem_stats,
+         for soulseek net; e.g. size of each mentioned soulseek Hashtbls, etc
+       - count_*, helps tracking bytes dl/ul in soulseek etc
+
+   slskComplexOptions.ml
+     "servers" var, "server_to_value", "value_to_server", ... funcs
+       - similar options than slskOptions but these ones have hook funcs
+         associated (that might depend on SlskGlobal ones
+         hence it makes sense this is loaded after slskGlobals.ml)
+       - Options defines a custom operator =:= to set the value and run hooks
+         e.g. servers =:= List.map (...)
+
+   slskProtocol.ml
+     "C2C" mod, "C2C.FileSearchResult", "C2C.TransferQueue", "C2C.TransferRequest"... submods
+       - module and submodules for the client to client part of the
+         slsk protocol: results/dl/ul/...
+       - each submodule represents one msg as a record type
+         plus associated methods: parse, print, write (to buffer)
+       - C2C.parser is the overall parser, it maps each message id (an int) to
+         each <Submodule>.parser; the other way around for write to buf, etc
+     "C2S" mod, "C2S.Login", "C2S.ConnectToPeer", "C2S.FileSearch" ... submods
+     "S2C" mod, "S2C.LoginAck", "S2C.ConnectToPeer", S2C.CantConnectToPeer"... submods
+       - similar mod and submods for other parts of the slsk protocol:
+         client to server (login, pierced conn req, search...)
+         and server to client (login response, pierced conn cancelling...)
+     "soulseek_handler_generic" func
+       - the func called when something is _received_ in a socket buffer;
+         it identifies the message id in front and calls the C2C
+         (or S2C) parser for the subsequent message bytes;
+         once bytes have been parsed to the message record,
+         it calls the client_to_client handler (see SlskClients below)
+         where, finaly, any specific msg related actions are executed
+     "client_send", "server_send" funcs
+       - the opposite of the soulseek_handler_generic func above;
+         they don't read but write to _send_ msgs on a connected socket
+         (established earlier, see e.g. "p_connnect_anyhow" in SlskClients)
+         so they receive a message and call C2C.write or C2S.write
+         respectively.
+     "init_peer_connection", "init_pierced_connection" funcs
+       - like client_send but for the specific case of writing
+         PeerInit (direct) or PeerPierceFirewall (pierced) init messages
+
+   slskClients.ml
+     (actions from comms with peers)
+     "client_to_client", "client_to_client_init" funcs
+       - called by soulseek_handler_generic for any msg in the C2C group received, 
+         if the socket is not yet associated to any peer (aka client) it jumps to
+         client_to_client_init
+       - client_to_client_init expects the message to be either
+         PeerInit or PeerPierceFirewall to be valid, then sock is fully setup
+         and peer is associated to it, otherwise is discarded
+     "module Download" submod
+       - functored out module from CommonDownloads.Basic.Make;
+         provides dl core functionality (actual reading of bytes etc,
+         not the negotiation earlier; see its "download_reader" func)
+     "p_connect_anyhow" func
+       - encapsulates the complexity of connecting (direct, pierced...)
+         to a peer for control (P conn), and let you send a list of 0 or more msgs
+     "f_conn_dl_setup" func
+       - the reception of C2C.FileTransferInit msg in an F connection triggers
+         this function to negotiate offset (it sends C2C.FileOffset <offset>)
+         and setup sock download_reader for receiving the file bytes
+       - nowadays files are pushed: is the uploader who initiates the F connection
+         with a C2C.FileTransferInit msg after negotiating it in the P conn
+         (sending C2C.TransferRequest, receiving C2C.TransferOkReply)
+     "f_conn_ul_setup" func
+       - in the other side, the reception of C2C.FileOffset msg
+         in the, initiated from here, F connection triggers this;
+         it gets a fd from target share and pass it with offset and F socket to
+         mldonkey common ul subsystem; this subsystem will autonomously call
+         "SlskClients.connect_upload" each time it has ul bandwidth avail
+         for this upload
+     "filename_to_dl_stage_for_client" func
+       - given a client and a result file name, it inspects that and other sources
+         (e.g. other clients, old dl files) to give an overall current dl state;
+         is then a helper func that simplifies checks in other parts of the code
+
+   slskServers.ml
+     (actions from comms with servers)
+     "server_to_client" func
+       - soulseek_handler_generic will call this handler for any S2C
+         message, e.g. S2C.LoginAck, S2C.GetPeerAddressReply, S2C.FileSearch...
+     "ask_for_files" func
+       - periodically try, for each file in the files_by_key Hashtbl
+         and being in FileDownloading state, re-requesting it to any known peer
+         serving it
+       - note: although is a c2c comm, is not coded in SlskClients but here
+
+   slskInteractive.ml
+     (actions from mldonkey user interaction and core)
+     "server_ops.op_server_{connect,disconnect,users,info}" funcs
+     "user_ops.op_user_{info,browse_files,set_friend,remove}" funcs
+     "file_ops.op_file_{cancel,pause,resume,commit,shared,info,to_option,save_as,all_sources,active_sources}" funcs
+     "client_ops.op_client_{connect,disconnect,say,info,print_info,browse,can_upload,enter_upload_queue,files,to_option,clear_files}" funcs
+     "room_ops.op_room_{info,messages,send_message,name,resume,close,users}" funcs
+       - the core can interface each network plugin homogeneously
+         by calling these methods implemented by each network;
+         each var (server_ops, user_ops, ...) was instantiated in SlskGlobals,
+         but here methods are implemented and assigned; not all
+         the ops make sense / are supported by all networks,
+         so not implementing an op can be either a missing feat or ok.
+         - to check what op methods are not yet implemented for each net, run:
+           ./mlnet -stdout -stderr -check_impl 2>&1|less
+       - these are examples of how high level feats end calling these op methods:
+         1. e.g. call soulseek view client via telnet command "vc":
+            DriverCommands.register_commands "Driver/General" "vc"
+            -> CommonClient.client_print_info (client_find num)
+              -> SlskGlobal.client_ops = CommonClient.new_client_ops network
+                 -> SlskGlobal.client_ops.op_client_print_info <- SlskInteractive._... (implementation assigned during runtime in SlskInteractive)
+         2. e.g. call soulseek search via telnet command "s":
+            DriverCommands.register_commands "Driver/Searches" "s"
+            -> CommonInteractive.start_search
+              -> CommonSearch.new_search
+                 -> CommonNetwork.network_search
+                    -> SlskGlobal.network.op_network_search <- SlskInteractive._... (assign impl) # note: network is defined in CommonNetwork mod, not SlskTypes mod
+
+   slskMain.ml
+     "enable" (and "disable") funcs
+       - setup listen socket and use BasicSocket (src/utils/net/basicSocket.ml)
+         add_session_timer func to register timers needed for slsk net to work,
+         e.g. the timer to re-ask for dl files periodically, async tasks handling...
+     "let _ = ..."
+       ...at the bottom it uses runtime to setup the network ops for mlnet core,
+       load config, run enable, register in gui options etc
+     Test: at the end of this file there is a commented out
+           automated test for a search+list+dl+status+cancel sequence
+
+   NOTE: Below is a diagram about direct and pierced styles
+         of a peer connecting to another peer;
+         as it can be seen, pierced below was introduced to overcome
+         when peer2 is behind a fw.
+         The messages use these params:
+         - <T> is the type of connection, "P" (~control, slsk msgs), "F" (~file transfer)
+         - N is a token number, always 0/ignored in case of PeerInit
+         - U is the peer name, its IP was previously gathered
+           via the server and C2S.GetPeerAddress / S2C.GetPeerAddressReply msgs
+
+                                          FW
+                                          |||
+                                          ===      server
+                 C2C.PeerInit<T>,N,U      |||
+         peer1 ---------------------------===-----------------------------------> peer2
+                                          |||
+                                          ===
+                                          |||
+
+                                          FW
+                 C2S.ConnectToPeer<T>,N,U |||             S2C.ConnectToPeer<T>,N
+                .-------------------------===----> server ----------------------.
+               /                          |||                                   _\/  
+         peer1 _                          XXX                                     peer2
+              /\                          |||                                    /
+                ·-------------------------===-----------------------------------·
+                                          |||           C2C.PeerPierceFirewall N
+
+         ... if server is behind a fw, or both peer1-to-peer2 and peer2-to-peer1
+             are behind a fw, the peer can not use the slsk network practically.
+
+         Finally:
+         - "sock":
+           a "sock" in the code refers to the representation of a socket,
+           events and its handler, conn manger, bw controller... defined in
+           src/utils/net/tcpBufferedSocket.ml (tcpServerSocket.ml for listener),
+           that wraps around src/utils/net/basicSocket.ml that includes
+           the fd itself and the most basic events.
+         - Security:
+           for using the server (and so being able to resolve peer names
+           to ip:port, search, request pierced conns, chat...)
+           peers make a permanent connection to the server and do
+           an authentication step (that can serve as registry) using
+           an md5 hashed credential (see C2S.Login and SlskClients)
+           as only security service.
+
+           There is no TLS in any connection, nor in C2C, neither in C2S.
+
+
+3. TODO's and known problems
+
+   - [Feats missing]:
+     TODO F00100 slsk distributed messages support
+     TODO F00200 slsk specific privileged accounts (donors) feats support
+     TODO F00300 slsk recommendations/wishlist support
+     TODO F00400 slsk subfolder browse/dl
+          in soulseek is important to browse other peers;
+          we provide adding a peer as friend and doing full friend browse
+          (e.g. in telnet/wui: vc all; afr <n>; vfr <n>; gfr <n>; files <n>),
+          but the protocol provides a way of peer browsing from a given
+          subfolder; that is so you can browse/dl specifically files in the same
+          subfolder than a received search result. Mlnet core/gui code does not
+          support these types of messages yet, and ui's in fact don't seem to
+          provide a way of interacting (even seeing) the peer behind a result.
+
+   - [High prio]:
+     TODO H00100 substitute/fix CommonDownlads.Basic.Make functor
+          so mldonkey dl download rate limit is respected
+     TODO H00200 substitute/fix CommonDownlads.Basic.Make functor
+          so it records transfer stats
+     TODO H00300 add support for legacy "pulling downloads" (as opposed to
+          implemented pushing) seems important clients such as slskd use it
+     TODO H00400 there are some TODO's in the code wondering if certain checks
+          about Connection state are needed; those should be clarified
+          and fixed if appropiate, e.g.
+          SlskClients.disconnect_f_upload
+          SlskClients.async_task_f_connect
+          SlskClients.client_to_client_init at C2C.PeerPierceFirewallReq
+     TODO H00500 ensure no memory/security/performance issues have been introduced;
+          there are also some written TODO's in code about this:
+          SlskGlobals.add_to_clients_async_tasking, see comment about set max
+                     .add_async_task (same above)
+          SlskClients.add_to_clients_to_upload, see comment about limit queue
+          SlskClients.f_conn_dl_setup, see comment about timered cleaner
+          SlskClients.upload_requests_handler, see call in SlskMain
+
+   - [Medium prio]:
+     TODO M00100 upload code is yet missing implementing new_client_error func
+     TODO M00200 fix some displaying dl problems remaining such as progress
+          bar/% not updating (related to CommonDownloads.Basic.Make used
+          for dl?), last seen field 0s and availability 0% never update,
+          place in remote queue does not fit well in mlnet gui file
+          (being multi source) and so is not available
+     TODO M00300 when a file is dl'ed, it appears twice in the shares list.
+          This is because there are two codes adding a share to hastbl
+          shared_files using codedname as key, and they might end using two
+          different key values and so create two entries instead of one:
+          - CommonInteractive.file_commit     :  codedname="shared3/01-Myshare.mp3",   full="incoming/files/01-Myshare.mp3_1",
+          - CommonShared.shared_scan_directory:  codedname="shared1/01-Myshare.mp3_1", full="/home/fx/.mldonkey/incoming/files/01-Myshare.mp3_1",
+          ... Both call CommonShared.new_share, 1st as part of a dl commit,
+          2nd as part of a timered shares scan; the codednames are different:
+          - not stable allocation of coded shared dir suffix makes they differ:
+            "shared3/" vs "shared1/"
+          - additionally, if the file is renamed at commit time
+            to avoid duplicates, shared_scan_directory will see new name
+            for building the codedname key, but not file_commit:
+            "01-Myshare.mp3" vs "01-Myshare.mp3_1"
+          - note: the fullname used to fill the share by new_share func,
+            differs also but is not used as hashtbl key.
+          Being common* and not slsk* code, its fix is out of direct
+          slsk net scope; after a restart, only timered code finds it
+          and there is no duplicate.
+
+   - [Low prio]:
+     TODO L00100 many of the TODO's written in the code not described above
+          would go here; they need to be properly included here.
+     TODO L00200 add support for storing searches and its results responses
+          in between restarts, similar to the work done for slsk dl files.
+     TODO L00300 in aioslsk impl when an upload request has not been responded in 1min,
+          it changes strategy and sends another command to ask not ul but
+          enqueue while for now we leave the client_result_socks there and
+          later is just cleared; should we implement the 1min timer etc?
+     TODO L00400 Mlnet log shows chat messages sent to other peers no matter
+          the verbosity level; problem seems to be outside slsk scope,
+          at src/daemon/driver/driverInterface.ml, look for MessageToClient
+     TODO L00500 fulfill Ocaml style rules more closely:
+          it would be at the cost of loosing history completely; for now I'd just
+          adhere to 80cols per line, comments above line, no tabs;
+          mostly fulfilled already

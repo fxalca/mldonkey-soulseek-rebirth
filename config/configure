@@ -807,6 +807,7 @@ ac_user_opts='
 enable_option_checking
 enable_multinet
 enable_minimum
+enable_soulseek
 enable_directconnect
 enable_donkey
 enable_donkeysui
@@ -1472,6 +1473,7 @@ Optional Features:
                           (eDonkey, iconv and threads enabled)
   --enable-minimum=all    enable only eDonkey network and disable all optional
                           features (not recommended)
+  --disable-soulseek      disable support for SoulSeek
   --disable-directconnect disable support for Direct Connect
   --disable-donkey        disable support for eDonkey
   --disable-donkeysui     disable support for eMule SecureUserIdent
@@ -4639,7 +4641,12 @@ if  test "$MINIMUM" = "all" ; then
   ICONV=no
 fi
 
-#AC_ARG_ENABLE(soulseek,      [  --disable-soulseek      disable support for SoulSeek], [SOULSEEK="$enableval"])
+# Check whether --enable-soulseek was given.
+if test ${enable_soulseek+y}
+then :
+  enableval=$enable_soulseek; SOULSEEK="$enableval"
+fi
+
 #AC_ARG_ENABLE(opennap,       [  --disable-opennap       disable support for Open Napster], [OPEN_NAPSTER="$enableval"])
 # Check whether --enable-directconnect was given.
 if test ${enable_directconnect+y}
@@ -12880,9 +12887,9 @@ fi
 
 printf " - Soulseek          "
 if test "$SOULSEEK" = "yes"; then
-  echo "enabled          - currently not usable"
+  echo "enabled (warning: this network module is unmaintained)"
 else
-  echo "        disabled - currently not usable"
+  echo "        disabled - unmaintained"
 fi
 
 printf " - OpenFT            "

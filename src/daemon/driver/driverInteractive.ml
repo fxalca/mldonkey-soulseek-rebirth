@@ -1998,7 +1998,9 @@ let runinfo html buf o =
          (Autoconf.fasttrack = "yes" && !!enable_fasttrack, "Fasttrack");
          (Autoconf.gnutella = "yes" && !!enable_gnutella, "Gnutella");
          (Autoconf.gnutella2 = "yes" && !!enable_gnutella2, "G2");
-         (Autoconf.filetp = "yes" && !!enable_fileTP, "FileTP")]
+         (Autoconf.soulseek = "yes" && !!enable_fileTP, "Soulseek");
+         (Autoconf.filetp = "yes" && !!enable_fileTP, "FileTP")
+        ]
     );
   tack list
     (

@@ -57,7 +57,8 @@ module Make(M: sig
       | Some sock ->
           close sock reason;
           (try M.client_disconnected d with _ -> ());
-          lprintf "DISCONNECTED FROM SOURCE\n"; 
+          if !CommonOptions.verbose_download
+          then lprintf "%s DISCONNECTED FROM SOURCE\n" __FUNCTION__;
           d.download_sock <- None
     
     let file_complete d =
@@ -68,7 +69,8 @@ module Make(M: sig
       (try M.download_finished d with _ -> ())
     
     let download_reader d sock nread = 
-      lprint_string ".";
+      if !CommonOptions.verbose_download
+      then lprint_string ".";
       if d.download_sock = None then  raise Exit;
       let file = M.file d.download_file in
       if nread >= d.download_min_read then

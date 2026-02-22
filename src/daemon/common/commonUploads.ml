@@ -724,6 +724,17 @@ let find_by_name name = Hashtbl.find shared_files name
 
 (*let find_by_num num = Hashtbl.find table num *)
 
+(* We need to give an implementation for op_shared_info
+   in this "Global Shares" (pseudo)network, so networks
+   relying in CommonShared/CommonUploads can show their shares.
+*)
+let _ =
+  shared_ops.op_shared_info <- (fun shared_file ->
+    let shared_impl = shared_file.shared_impl in
+    let gui_shared_info = impl_shared_info shared_impl in
+    gui_shared_info
+  )
+
 (**********************************************************************
 
                      UPLOAD SCHEDULER
